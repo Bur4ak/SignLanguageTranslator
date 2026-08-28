@@ -1,0 +1,17 @@
+# Ultralytics, gorece yollari bu dosyanin bulundugu klasore gore cozer.
+# Roboflow'un urettigi "../train/images" bu yuzden yanlisti (bir ust klasoru
+# isaret ediyordu). Mutlak 'path' + gorece alt yollar en guvenlisi.
+path: C:/Projects/signLanguage/data
+train: train/images
+val: valid/images
+test: test/images
+
+nc: 26
+names: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z']
+
+roboflow:
+  workspace: burak-yildirim
+  project: american-sign-language-alphabet-miocm-338or
+  version: 1
+  license: CC BY 4.0
+  url: https://universe.roboflow.com/burak-yildirim/american-sign-language-alphabet-miocm-338or/dataset/1

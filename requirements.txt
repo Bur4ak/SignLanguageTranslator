@@ -1,0 +1,11 @@
+# PyTorch'u ONCE ve AYRI kur - PyPI'daki varsayilan tekerlek Windows'ta CPU-only'dir
+# ve RTX 50xx (Blackwell, sm_120) kartlarda GPU gorunmez:
+#
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+#
+# Dogrulama:  python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+# Beklenen:   2.11.0+cu128 True
+
+ultralytics>=8.4.0
+opencv-python>=4.10
+numpy>=2.0

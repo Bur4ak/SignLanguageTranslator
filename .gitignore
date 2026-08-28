@@ -1,0 +1,42 @@
+# Sanal ortam - 4.9 GB, asla commit edilmez
+.venv/
+venv/
+
+# Veri seti - 29 MB, 1728 goruntu.
+# data.yaml commit ediliyor; icindeki Roboflow linkinden yeniden indirilebilir.
+data/train/
+data/valid/
+data/test/
+data/*.cache
+data/*/labels.cache
+data/data.yaml.roboflow.bak
+
+# Onceden egitilmis agirliklar - Ultralytics ilk calistirmada kendisi indirir.
+# Basindaki / kok dizini sabitler; runs/asl_v1/weights/best.pt commit ediliyor.
+yolov8n.pt
+yolo*.pt
+/weights/
+
+# Egitim ciktilari: best.pt ve grafikler commit ediliyor (README'de referans var),
+# gerisi yerel kalir
+runs/detect/
+runs/*/weights/last.pt
+runs/*/train_batch*.jpg
+runs/*/val_batch*.jpg
+runs/*/labels.jpg
+
+# Uygulama ciktilari
+output/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Yedekler / editor
+*.bak
+_yedek_*
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
