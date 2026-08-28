@@ -1,161 +1,311 @@
+<div align="center">
+
 # SignLanguageTranslator
 
-Real-time American Sign Language (ASL) fingerspelling recognition with YOLOv8 and OpenCV.
-Detected letters are debounced and streamed into a live subtitle strip at the bottom of the
-webcam window.
+**Real-time American Sign Language fingerspelling recognition**
+YOLOv8 · OpenCV · CUDA 12.8
 
+[![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)](https://python.org)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.11%20%2B%20cu128-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org)
+[![Ultralytics](https://img.shields.io/badge/Ultralytics-8.4.131-0B23A9)](https://ultralytics.com)
+[![mAP50](https://img.shields.io/badge/test%20mAP50-0.953-16a34a)](#results)
+[![Speed](https://img.shields.io/badge/inference-2.2%20ms%20%7C%20~450%20FPS-2563eb)](#inference-speed)
+[![License](https://img.shields.io/badge/license-MIT-8a8a8a)](LICENSE)
+
+<img src="assets/hero.png" width="820" alt="Translator interface">
+
+<sub>Interface rendered with the application's own drawing code over a validation image.
+ROI brackets, live confidence, debounce progress bar, candidate panel, subtitle strip.</sub>
+
+</div>
+
+---
+
+## Overview
+
+A webcam window that reads ASL fingerspelling and types it into a subtitle strip. The model
+runs on a cropped region of interest, predictions are debounced across frames before a letter
+is committed, and the resulting text can be edited with the keyboard and saved to disk.
+
+| | |
+|---|---|
+| **Task** | 26-class object detection (A–Z), one hand per frame |
+| **Model** | YOLOv8n — 3.0 M parameters, 8.1 GFLOPs |
+| **Training data** | 504 unique source images (1512 after 3× augmentation) |
+| **Test mAP50** | **0.953** on 72 held-out images |
+| **Latency** | **2.2 ms/frame** end to end (~450 FPS) |
+| **Training time** | 7.4 minutes, 65 epochs, RTX 5070 Ti |
+
+---
+
+## Pipeline
+
+```mermaid
+flowchart LR
+    A["Webcam<br/>1280×720 @ 30 FPS"] --> B["Mirror flip"]
+    B --> C["ROI crop<br/>346×346 centre square"]
+    C --> D["YOLOv8n<br/>1.0 ms"]
+    D --> E{"conf ≥ 0.70?"}
+    E -- no --> F["No letter emitted"]
+    E -- yes --> G["Debounce<br/>18 identical frames"]
+    G --> H["Cooldown<br/>12 frames"]
+    H --> I["Append to subtitle strip"]
+    F -.-> B
+    I -.-> B
 ```
- [ROI frame ]   ->  YOLOv8n  ->  conf >= 0.70  ->  18-frame debounce  ->  subtitle
-```
+
+The ROI crop is the load-bearing design decision — see [Design decisions](#design-decisions).
 
 ---
 
 ## Results
 
-Trained on an RTX 5070 Ti (Blackwell, CUDA 12.8). 65 epochs in **7.4 minutes**.
+Training ran on an RTX 5070 Ti (Blackwell, `sm_120`) with `torch 2.11.0+cu128`.
+100 epochs were requested; early stopping halted at epoch 65 with the best weights from
+**epoch 45**.
 
-| Split | mAP50 | mAP50-95 | Precision | Recall |
-|---|---|---|---|---|
-| val (144 img) | 0.949 | 0.796 | 0.887 | 0.870 |
-| **test (72 img)** | **0.953** | **0.802** | **0.913** | **0.854** |
+| Split | Images | Precision | Recall | mAP50 | mAP50-95 |
+|---|---|---|---|---|---|
+| validation | 144 | 0.887 | 0.870 | 0.949 | 0.796 |
+| **test** (held out) | 72 | **0.913** | **0.854** | **0.953** | **0.802** |
 
-The held-out test split scores *slightly higher* than validation (gap `-0.004`). Since `best.pt`
-was selected on validation, a near-zero gap is the cleanest available evidence that the model
-generalised rather than memorised the 504 unique training images.
+**Generalisation gap: `−0.004`.** The test split scores marginally *higher* than validation.
+Since `best.pt` was selected on validation, a near-zero gap is the strongest evidence available
+that the network learned hand geometry rather than memorising 504 training images.
 
-Top-1 letter accuracy on validation: **88.2%** (127/144).
+Top-1 letter accuracy on validation: **88.2%** (127 / 144 at `conf ≥ 0.25`).
+
+### Training curves
+
+![Training curves](assets/training_curves.png)
+
+The left panel shows validation mAP plateauing around epoch 20 and peaking at 45. The right
+panel is the reason training was stopped: training box loss keeps falling while validation box
+loss drifts upward. That widening gap is the model beginning to memorise, and everything after
+epoch 45 was wasted compute.
+
+Early stopping uses `patience=20` against Ultralytics' *fitness* metric, which in 8.4.x is
+simply mAP50-95 (verified against the `fitness` field stored inside `best.pt`). Note that this
+tracks *validation performance plateauing*, not the train/val loss gap directly — what actually
+guards against overfitting is that `best.pt` is only overwritten when fitness improves.
+
+### Per-class performance
+
+![Per-class mAP50](assets/per_class.png)
+
+Sample counts are printed under each letter deliberately. Most classes have 1–5 instances in
+the test split, so an individual 0.99 carries little information; the aggregate and the clear
+outliers are what matter. `I` is weak in both validation (0.53) and test (0.57) — two
+independent small samples agreeing makes it a real weakness rather than noise.
 
 ### Inference speed
 
 ```
-preprocess 0.1 ms   inference 1.0 ms   postprocess 1.1 ms   =  2.2 ms/frame  (~450 FPS)
+preprocess   0.1 ms
+inference    1.0 ms
+postprocess  1.1 ms
+─────────────────────
+total        2.2 ms/frame     ≈ 450 FPS
 ```
 
-The webcam (30 FPS) is the bottleneck, not the model.
+The 30 FPS webcam is the bottleneck by a factor of 15, so the debounce window is bounded by
+human hand-holding speed rather than by compute.
+
+---
+
+## Error analysis
+
+![Confusion pairs](assets/confusion_pairs.png)
+
+Every frequent confusion is between hand shapes that genuinely resemble each other:
+
+| Pair | Rate | Why |
+|---|---|---|
+| A → T | 2/5 | Both closed fists; only the thumb position differs |
+| K → V | 2/6 | Index and middle finger raised in both |
+| V → W | 2/5 | Two fingers vs three |
+| Y → I | 2/8 | Pinky extended in both |
+| C ↔ O | 1 each | Both rounded hand shapes |
+
+That the errors are geometrically sensible — rather than arbitrary, like A → W — suggests the
+network keyed on hand shape rather than on background artefacts.
+
+The closed-fist family is the hardest case:
+
+![A, T and S compared](assets/fist_family.jpg)
+
+Fifteen training images, three classes, one distinguishing feature: where the thumb sits.
+In **A** it rests against the side of the fist, in **T** it protrudes between index and middle
+finger, in **S** it crosses in front. When the hand is rotated so the thumb is occluded, A and T
+are not separable from a single frame at any resolution.
 
 ---
 
 ## Dataset
 
 [ASL Alphabet](https://universe.roboflow.com/burak-yildirim/american-sign-language-alphabet-miocm-338or/dataset/1)
-(Roboflow, CC BY 4.0) — 26 classes, one bounding box per image.
+— Roboflow, CC BY 4.0. 26 classes, exactly one bounding box per image.
 
-| | files | unique source images |
+| Split | Files | Unique source images |
 |---|---|---|
-| train | 1512 | 504 (3x Roboflow augmentation) |
+| train | 1512 | 504 (3× Roboflow augmentation) |
 | valid | 144 | 144 |
 | test | 72 | 72 |
 
-Images are **not** committed. `data/data.yaml` carries the Roboflow URL; re-download and drop
-`train/`, `valid/`, `test/` into `data/`.
+**Leakage was checked before training.** Roboflow emits three augmented copies per source photo
+under names like `A0_jpg.rf.<hash>.jpg`; if copies of one photo land on both sides of a split,
+validation scores are inflated. Intersecting the source stems across splits returned the empty
+set, so the numbers above are trustworthy.
 
-Train/valid/test were checked for leakage by source filename before training — the intersection
-is empty, so augmented copies of the same photo never straddle a split.
+Images are not committed to this repository. `data/data.yaml` carries the Roboflow URL —
+download the YOLOv8 export and place `train/`, `valid/`, `test/` under `data/`.
 
 ---
 
 ## Setup
 
-PyTorch must be installed **first and separately**. The default PyPI wheel is CPU-only on
-Windows, and on Blackwell cards (`sm_120`) that means `torch.cuda.is_available()` returns
-`False` with no obvious explanation.
+> [!IMPORTANT]
+> Install PyTorch **first and separately**. The default PyPI wheel is CPU-only on Windows, and
+> on Blackwell cards (`sm_120`, RTX 50-series) that produces `torch.cuda.is_available() == False`
+> with no obvious cause. A plain `pip install torch` will also silently skip the reinstall if a
+> CPU build is already present — hence `--force-reinstall`.
 
 ```bash
 python -m venv .venv
-.venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+.venv\Scripts\python.exe -m pip install --force-reinstall torch torchvision --index-url https://download.pytorch.org/whl/cu128
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Verify before training:
+Verify before training — the `+cu128` suffix is the part that matters:
 
 ```bash
 .venv\Scripts\python.exe -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 ```
 
-Expected: `2.11.0+cu128 True`
+```
+2.11.0+cu128 True
+```
 
 ---
 
 ## Usage
 
 ```bash
-.venv\Scripts\python.exe train.py                 # train (100 epochs, early stopping)
-.venv\Scripts\python.exe evaluate.py              # val + test metrics, overfit check
-.venv\Scripts\python.exe signLanguageTranslator.py  # live webcam translator
-.venv\Scripts\python.exe capture_data.py A T S    # add your own training samples
+.venv\Scripts\python.exe train.py                    # train, 100 epochs w/ early stopping
+.venv\Scripts\python.exe evaluate.py                 # val + test metrics, overfit check
+.venv\Scripts\python.exe signLanguageTranslator.py   # live translator
+.venv\Scripts\python.exe capture_data.py A T S       # add your own training samples
+.venv\Scripts\python.exe tools\make_report_assets.py # regenerate the charts in this README
 ```
 
-### Translator keys
+A trained `best.pt` ships with the repository, so the translator runs without training first.
 
-| key | action |
+### Translator controls
+
+| Key | Action |
 |---|---|
-| `q` | quit |
-| `c` | clear text |
-| `space` | insert space |
-| `b` | backspace |
-| `s` | save text to `output/` |
-| `d` | diagnostics — top 3 candidate letters and confidences |
-| `+` / `-` | resize the ROI frame |
+| <kbd>q</kbd> | Quit |
+| <kbd>c</kbd> | Clear text |
+| <kbd>space</kbd> | Insert space |
+| <kbd>b</kbd> | Backspace |
+| <kbd>s</kbd> | Save text to `output/` |
+| <kbd>d</kbd> | Diagnostics — top 3 candidate letters with confidences |
+| <kbd>+</kbd> / <kbd>-</kbd> | Resize the ROI square |
+
+Place your hand inside the bracketed square. Grey brackets mean nothing is detected, green means
+a detection above threshold. The amber bar fills as the prediction holds steady; when it
+completes, the letter joins the subtitle strip.
 
 ---
 
-## Design notes
+## Design decisions
 
-**ROI cropping.** In the training images the hand fills roughly 70% of the frame. On a 1280x720
-webcam it occupies closer to 10% — a scale the model has never seen. Instead of feeding the full
-frame, a fixed square at the centre of the view is cropped and passed to the model alone, which
-puts the input back into the training distribution. Detected boxes are mapped back to full-frame
-coordinates for display.
+### ROI cropping closes a scale domain gap
 
-**Debounce.** A letter is committed only after 18 consecutive frames (~0.6 s) of the same
-prediction above the confidence threshold, followed by a 12-frame cooldown so that lowering the
-hand cannot retrigger the same letter. A progress bar under the ROI shows how far along the hold
-is.
+In the training images the hand fills roughly 70% of the frame. On a 1280×720 webcam at a
+comfortable distance it occupies closer to 10% — a scale the network has never seen. Feeding the
+full frame produces either no detections or confidences below threshold, regardless of how good
+the reported mAP is.
 
-**Confidence threshold 0.70.** Most misclassifications arrive with low confidence, so a high
-threshold converts "wrong letter" into "no letter" — the cheaper failure for the user.
+Instead, a fixed square at the centre of the view is cropped and passed to the model alone. The
+model's input then resembles the training distribution, and detections are mapped back to
+full-frame coordinates for display. As a side effect the model processes ~346×346 pixels rather
+than 1280×720.
 
-**Early stopping.** `patience=20`. Training was requested for 100 epochs, stopped at 65, and the
-best weights come from epoch 45. Note this tracks validation fitness (`0.1*mAP50 + 0.9*mAP50-95`)
-rather than the train/val loss gap — what actually protects against overfitting is that `best.pt`
-is only overwritten when fitness improves.
+### Debounce converts frame-level noise into stable text
 
-**Self-labelling capture.** `capture_data.py` uses the current model to locate the hand and
-overrides the predicted class with the letter you specify. Localisation is already strong
-(mAP50 0.95); only fine-grained classification needs more data. It also clears
-`labels.cache` — without that, newly captured images are silently ignored on the next run.
+A letter is committed only after **18 consecutive frames** (~0.6 s) of the same prediction above
+threshold, followed by a **12-frame cooldown** so that lowering the hand cannot retrigger the
+same letter. A progress bar under the ROI shows how far the hold has advanced, which removes the
+guesswork about when a letter will register.
+
+### A high confidence threshold trades misses for errors
+
+At `conf = 0.70`, most misclassifications fall below the bar and produce *no letter* rather than
+a *wrong letter*. For a text-entry interface a miss costs one repeated gesture; a wrong character
+costs a backspace and breaks reading flow. Combined with debouncing, a transient K→V flicker has
+to persist for 18 frames to reach the output.
+
+### Capture is self-labelling
+
+`capture_data.py` uses the current model to locate the hand and overrides the predicted class
+with the letter you specify. Localisation is already strong (mAP50 0.95); only fine-grained
+classification needs more data, so there is no reason to draw boxes by hand. It also deletes
+`labels.cache` on exit — Ultralytics caches the label manifest, and without clearing it newly
+captured images are silently ignored on the next training run.
+
+---
+
+## Project structure
+
+```
+├── train.py                     training with GPU precondition check + early stopping
+├── evaluate.py                  val/test comparison as an overfit check
+├── capture_data.py              self-labelling webcam capture
+├── signLanguageTranslator.py    live translator
+├── tools/
+│   └── make_report_assets.py    regenerates every chart in this README
+├── data/
+│   └── data.yaml                dataset config (images not committed)
+├── runs/asl_v1/
+│   ├── weights/best.pt          trained model, 6.3 MB
+│   ├── results.csv              per-epoch metrics
+│   └── *.png                    Ultralytics plots
+└── assets/                      README figures
+```
 
 ---
 
 ## Known limitations
 
-**J and Z are motion letters.** In ASL they are traced through the air. A single-frame detector
-cannot represent them; the model learns the static end pose from this dataset, which scores well
-on the dataset and does not correspond to the real sign. Fixing this needs a temporal model.
+**J and Z cannot work.** Both are traced through the air in ASL. A single-frame detector has no
+representation for motion; the model learns the static end pose present in this dataset, which
+scores well on the dataset and does not correspond to the real sign. Resolving this requires a
+temporal model (e.g. an LSTM or transformer over a landmark sequence), not a better detector.
 
-**The closed-fist family confuses.** A, T and S differ only in thumb placement, and the thumb is
-frequently occluded. Measured confusions on validation:
+**The closed-fist family is unreliable.** A, T and S differ only by thumb placement, and the
+thumb is frequently occluded. Measured rates are in [Error analysis](#error-analysis).
 
-| true → predicted | rate |
-|---|---|
-| A → T | 2/5 |
-| K → V | 2/6 |
-| V → W | 2/5 |
-| Y → I | 2/8 |
-| C ↔ O | 1 each |
+**One signer, one room.** The dataset is a single person's hand, one skin tone, a handful of
+indoor backgrounds. Accuracy on a different hand or in different lighting will be lower.
+`capture_data.py` exists to close that gap on a specific setup — collect all 26 letters rather
+than only the failing ones, or the model can learn "this camera ⇒ these classes" as a shortcut.
 
-Every one of these is a genuinely similar hand shape, which suggests the model learned hand
-geometry rather than background artefacts.
+**Per-class metrics are noisy.** Several letters have 1–3 instances in the test split, and E and
+L are absent from it entirely. Individual per-class scores should not be read as precise.
 
-**Single signer.** The dataset is one person, one skin tone, a handful of indoor backgrounds.
-Accuracy on a different hand or in different lighting will be lower. `capture_data.py` exists to
-close that gap on your own setup.
+---
 
-**Per-class metrics are noisy.** Some letters have only 1–3 instances in the validation split
-(X: 1, I: 2, C: 3, W: 3). Individual scores for those classes carry little information.
+## Roadmap
+
+- [ ] Fine-tune on webcam-captured samples across all 26 letters
+- [ ] Temporal model for J and Z
+- [ ] Word-level autocorrect over the emitted character stream
+- [ ] ONNX / TensorRT export for deployment beyond a CUDA workstation
 
 ---
 
 ## License
 
-Code: MIT. Dataset: CC BY 4.0, attributed above.
+Code released under the MIT License — see [LICENSE](LICENSE).
+Dataset: CC BY 4.0, attributed above.
