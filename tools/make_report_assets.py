@@ -118,7 +118,7 @@ def make_hero(model):
     app.draw_roi(frame, rx1, ry1, rx2, ry2, bool(cands))
     app.draw_progress(frame, rx1, ry2, rx2 - rx1, 0.62)
 
-    cv2.putText(frame, "yarisanlar", (w - 250, 40), app.FONT, 0.6, app.GREY, 1, cv2.LINE_AA)
+    cv2.putText(frame, "candidates", (w - 250, 40), app.FONT, 0.6, app.GREY, 1, cv2.LINE_AA)
     for j, (name, conf, _) in enumerate(cands):
         color = app.GREEN if conf >= app.CONF_THRESHOLD else app.GREY
         cv2.putText(frame, f"{j + 1}. {name}   {conf:.2f}", (w - 250, 76 + j * 36),
@@ -150,14 +150,14 @@ def make_training_curves():
     ax1.plot(ep, m50, color=ACCENT, lw=2, label="mAP50")
     ax1.plot(ep, m5095, color=GOOD, lw=2, label="mAP50-95")
     ax1.axvline(best_ep, color=WARN, ls="--", lw=1.4)
-    ax1.annotate(f"en iyi: epoch {best_ep}", xy=(best_ep, 0.35),
+    ax1.annotate(f"best: epoch {best_ep}", xy=(best_ep, 0.35),
                  xytext=(best_ep + 3, 0.28), color=WARN, fontsize=10)
     ax1.axvspan(best_ep, ep[-1], color=WARN, alpha=0.06)
-    ax1.annotate("patience=20 penceresi", xy=(best_ep + 10, 0.15),
+    ax1.annotate("patience=20 window", xy=(best_ep + 10, 0.15),
                  color=WARN, fontsize=9, alpha=0.85)
     ax1.set_xlabel("epoch")
     ax1.set_ylabel("mAP")
-    ax1.set_title("Dogrulama performansi", loc="left", fontweight="bold")
+    ax1.set_title("Validation performance", loc="left", fontweight="bold")
     ax1.set_ylim(0, 1.0)
     ax1.grid(axis="y", color=GRID)
     ax1.legend(frameon=False, loc="lower right")
@@ -166,15 +166,15 @@ def make_training_curves():
     ax2.plot(ep, va_box, color=BAD, lw=2, label="val box_loss")
     ax2.fill_between(ep, tr_box, va_box, color=BAD, alpha=0.07)
     ax2.axvline(best_ep, color=WARN, ls="--", lw=1.4)
-    ax2.annotate("makas aciliyor =\nezber baslangici",
+    ax2.annotate("gap widening =\nmemorisation",
                  xy=(ep[-8], (tr_box[-8] + va_box[-8]) / 2),
-                 xytext=(ep[-1] * 0.52, 0.98), fontsize=9, color=BAD,
+                 xytext=(ep[-1] * 0.30, 1.02), fontsize=9, color=BAD,
                  arrowprops=dict(arrowstyle="->", color=BAD, lw=1.2))
     ax2.set_xlabel("epoch")
     ax2.set_ylabel("box loss")
-    ax2.set_title("Overfitting sinyali", loc="left", fontweight="bold")
+    ax2.set_title("Overfitting signal", loc="left", fontweight="bold")
     ax2.grid(axis="y", color=GRID)
-    ax2.legend(frameon=False, loc="upper right")
+    ax2.legend(frameon=False, loc="lower left")
 
     fig.tight_layout()
     fig.savefig(ASSETS / "training_curves.png", dpi=150, bbox_inches="tight")
@@ -201,23 +201,23 @@ def make_per_class(model, scores, counts):
     ax.set_xticks(range(len(letters)),
                   [f"{k}\n{counts.get(k, 0)}" for k in letters], fontsize=10)
     ax.tick_params(axis="x", length=0)
-    ax.set_xlabel("harf / test setindeki ornek sayisi", fontsize=10)
+    ax.set_xlabel("letter / instances in the test set", fontsize=10)
 
     mean = float(np.mean(vals))
     ax.axhline(mean, color=INK, ls=":", lw=1.2)
-    ax.text(-0.4, mean + 0.02, f"ortalama {mean:.3f}", ha="left", fontsize=9)
+    ax.text(-0.4, mean + 0.02, f"mean {mean:.3f}", ha="left", fontsize=9)
 
     ax.set_ylim(0, 1.2)
     ax.set_yticks([0, 0.2, 0.4, 0.6, 0.8, 1.0])
     ax.set_ylabel("mAP50")
-    note = f"  |  E ve L test setinde hic yok" if missing else ""
-    ax.set_title(f"Harf bazli performans - test seti (egitimde hic kullanilmadi){note}",
+    note = f"  |  E and L absent from the test set" if missing else ""
+    ax.set_title(f"Per-class performance - test set (never seen during training){note}",
                  loc="left", fontweight="bold", pad=34)
     ax.grid(axis="y", color=GRID)
     ax.legend(handles=[
-        Patch(color=GOOD, label="guclu (>0.93)"),
-        Patch(color=WARN, label="orta"),
-        Patch(color=BAD, label="zayif (<0.75)"),
+        Patch(color=GOOD, label="strong (>0.93)"),
+        Patch(color=WARN, label="moderate"),
+        Patch(color=BAD, label="weak (<0.75)"),
     ], frameon=False, ncol=3, loc="upper left", bbox_to_anchor=(0, 1.10))
     fig.tight_layout()
     fig.savefig(ASSETS / "per_class.png", dpi=150, bbox_inches="tight")
@@ -267,9 +267,9 @@ def make_confusion_pairs(pairs):
     ax.invert_yaxis()
     for i, (r, c) in enumerate(zip(rates, counts)):
         ax.text(r + 0.008, i, c, va="center", fontsize=9, color=MUTED)
-    ax.set_xlabel("yanlis siniflandirma orani")
+    ax.set_xlabel("misclassification rate")
     ax.set_xlim(0, max(rates) * 1.25)
-    ax.set_title("En sik karisan harf ciftleri - dogrulama seti",
+    ax.set_title("Most frequent letter confusions - validation set",
                  loc="left", fontweight="bold")
     ax.grid(axis="x", color=GRID)
     fig.tight_layout()

@@ -63,8 +63,8 @@ def find_best_weights() -> Path:
     )
     if not candidates:
         raise SystemExit(
-            f"[HATA] {RUNS_DIR} altinda best.pt yok.\n"
-            "       Once egitimi calistir: .venv\\Scripts\\python.exe train.py"
+            f"[ERROR] no best.pt found under {RUNS_DIR}.\n"
+            "       Train first: .venv\\Scripts\\python.exe train.py"
         )
     return candidates[0]
 
@@ -73,7 +73,7 @@ def open_camera() -> cv2.VideoCapture:
     # CAP_DSHOW: Windows'ta varsayilan MSMF backend'i acilista ~5 sn bekletir.
     cap = cv2.VideoCapture(CAM_INDEX, cv2.CAP_DSHOW)
     if not cap.isOpened():
-        raise SystemExit(f"[HATA] Kamera {CAM_INDEX} acilamadi.")
+        raise SystemExit(f"[ERROR] could not open camera {CAM_INDEX}.")
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAM_WIDTH)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAM_HEIGHT)
     return cap
@@ -109,7 +109,7 @@ def draw_subtitle_bar(frame, sentence, h, w):
     if len(sentence) > MAX_VISIBLE_CHARS:
         visible = "..." + visible[3:]
     cv2.putText(frame, visible, (18, top + 58), FONT, 1.4, WHITE, 3, cv2.LINE_AA)
-    cv2.putText(frame, f"{len(sentence)} karakter", (w - 190, top + 26),
+    cv2.putText(frame, f"{len(sentence)} chars", (w - 190, top + 26),
                 FONT, 0.5, GREY, 1, cv2.LINE_AA)
 
 
@@ -121,8 +121,8 @@ def main():
     cap = open_camera()
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    print(f"[KAMERA] {w}x{h}")
-    print("[TUSLAR] q=cikis  c=temizle  space=bosluk  b=sil  s=kaydet  d=teshis  +/-=ROI")
+    print(f"[CAMERA] {w}x{h}")
+    print("[KEYS] q=quit  c=clear  space=space  b=backspace  s=save  d=debug  +/-=ROI")
 
     roi_size = int(min(h - BAR_HEIGHT, w) * ROI_RATIO)
 
@@ -138,7 +138,7 @@ def main():
     while True:
         ok, frame = cap.read()
         if not ok:
-            print("[UYARI] Kare okunamadi, cikiliyor.")
+            print("[WARN] frame read failed, exiting.")
             break
         t0 = time.perf_counter()
 
@@ -207,7 +207,7 @@ def main():
             flash -= 1
 
         if debug and candidates:
-            cv2.putText(frame, "yarisanlar", (w - 250, 40), FONT, 0.6, GREY, 1, cv2.LINE_AA)
+            cv2.putText(frame, "candidates", (w - 250, 40), FONT, 0.6, GREY, 1, cv2.LINE_AA)
             for j, (name, conf, _) in enumerate(candidates[:3]):
                 color = GREEN if conf >= CONF_THRESHOLD else GREY
                 cv2.putText(frame, f"{j + 1}. {name}   {conf:.2f}",
@@ -237,7 +237,7 @@ def main():
             OUTPUT_DIR.mkdir(exist_ok=True)
             path = OUTPUT_DIR / f"cumle_{time.strftime('%Y%m%d_%H%M%S')}.txt"
             path.write_text(sentence, encoding="utf-8")
-            print(f"[KAYIT] {path}")
+            print(f"[SAVED] {path}")
         elif key in (ord("+"), ord("=")):
             roi_size = min(roi_size + 20, min(h - BAR_HEIGHT, w))
         elif key == ord("-"):
@@ -245,7 +245,7 @@ def main():
 
     cap.release()
     cv2.destroyAllWindows()
-    print(f"\n[SONUC] {sentence}")
+    print(f"\n[RESULT] {sentence}")
 
 
 if __name__ == "__main__":
