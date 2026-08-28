@@ -47,8 +47,8 @@ flowchart LR
     C --> D["YOLOv8n<br/>1.0 ms"]
     D --> E{"conf ≥ 0.70?"}
     E -- no --> F["No letter emitted"]
-    E -- yes --> G["Debounce<br/>18 identical frames"]
-    G --> H["Cooldown<br/>12 frames"]
+    E -- yes --> G["Majority vote<br/>5 of last 6 frames"]
+    G --> H["Cooldown<br/>4 frames"]
     H --> I["Append to subtitle strip"]
     F -.-> B
     I -.-> B
@@ -108,7 +108,7 @@ postprocess  1.1 ms
 total        2.2 ms/frame     ≈ 450 FPS
 ```
 
-The 30 FPS webcam is the bottleneck by a factor of 15, so the debounce window is bounded by
+The 30 FPS webcam is the bottleneck by a factor of 15, so the decision window is bounded by
 human hand-holding speed rather than by compute.
 
 ---
@@ -234,17 +234,22 @@ than 1280×720.
 
 ### Debounce converts frame-level noise into stable text
 
-A letter is committed only after **18 consecutive frames** (~0.6 s) of the same prediction above
-threshold, followed by a **12-frame cooldown** so that lowering the hand cannot retrigger the
-same letter. A progress bar under the ROI shows how far the hold has advanced, which removes the
-guesswork about when a letter will register.
+A letter is committed when it wins **5 of the last 6 frames** (~0.2 s), followed by a **4-frame
+cooldown** so that lowering the hand cannot retrigger the same letter.
+
+A sliding-window vote is used rather than a run of consecutive identical predictions. With a
+strict run, a single dropped frame resets the counter, so shortening the window makes letters
+harder to enter rather than faster — the failure is invisible to the user, who simply keeps
+holding. A majority vote tolerates one bad frame in six at the same latency. A progress bar under
+the ROI shows how far the vote has advanced, which removes the guesswork about when a letter will
+register.
 
 ### A high confidence threshold trades misses for errors
 
 At `conf = 0.70`, most misclassifications fall below the bar and produce *no letter* rather than
 a *wrong letter*. For a text-entry interface a miss costs one repeated gesture; a wrong character
 costs a backspace and breaks reading flow. Combined with debouncing, a transient K→V flicker has
-to persist for 18 frames to reach the output.
+to win 5 of 6 frames to reach the output.
 
 ### Capture is self-labelling
 

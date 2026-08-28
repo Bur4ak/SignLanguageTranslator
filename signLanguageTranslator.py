@@ -22,7 +22,7 @@ dagilimina benziyor. Yan fayda: 1280x720 yerine ~400x400 isliyoruz.
 """
 
 import time
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
 
 import cv2
@@ -39,8 +39,11 @@ CAM_WIDTH, CAM_HEIGHT = 1280, 720
 CONF_THRESHOLD = 0.70    # halusinasyon filtresi
 DEBUG_CONF = 0.10        # modelden dusuk esikle tahmin al: karar icin CONF_THRESHOLD
                          # uygulanir, ama 'd' ekraninda rakip harfleri gorebilelim
-STABLE_FRAMES = 18       # ~0.6 sn @30fps: harfin yazilmasi icin sabit tutma suresi
-COOLDOWN_FRAMES = 12     # yazdiktan sonra sessizlik; elini indirirken 2. kez tetiklemesin
+WINDOW_FRAMES = 6        # ~0.2 sn @30fps: karar penceresinin uzunlugu
+VOTE_RATIO = 0.8         # pencerede bu oranda ayni harf gorulurse yaz (6'da 5).
+                         # "ust uste N kare ayni" kurali tek bir kare kaymasinda
+                         # sayaci sifirlar; oylama bir kare kaybini affediyor.
+COOLDOWN_FRAMES = 4      # yazdiktan sonra sessizlik; elini indirirken 2. kez tetiklemesin
 ROI_RATIO = 0.55         # ROI kenari = kisa kenarin bu orani
 MAX_VISIBLE_CHARS = 34   # altyazi seridine sigan harf sayisi
 
@@ -126,9 +129,13 @@ def main():
 
     roi_size = int(min(h - BAR_HEIGHT, w) * ROI_RATIO)
 
+    needed_votes = max(2, round(WINDOW_FRAMES * VOTE_RATIO))
+    print(f"[DEBOUNCE] son {WINDOW_FRAMES} karenin {needed_votes} tanesi "
+          f"(~{WINDOW_FRAMES / 30:.2f} sn)")
+
     sentence = ""
-    candidate = None      # su an sabit tutulmaya calisilan harf
-    stable = 0            # kac karedir ayni
+    history = deque(maxlen=WINDOW_FRAMES)   # son N karenin tahminleri
+    candidate = None      # penceredeki en cok oy alan harf
     cooldown = 0          # yazdiktan sonraki sessizlik sayaci
     flash = 0             # yeni harf eklendiginde kisa gorsel geri bildirim
     debug = False         # 'd' ile acilir: en yuksek 3 aday harf ve guvenleri
@@ -177,28 +184,22 @@ def main():
             cv2.putText(frame, f"{detected} {best_conf:.2f}",
                         (rx1 + bx1, ry1 + by1 - 10), FONT, 0.9, GREEN, 2, cv2.LINE_AA)
 
-        # --- debounce ---------------------------------------------------
-        if detected is not None:
-            if detected == candidate:
-                stable += 1
-            else:
-                candidate = detected
-                stable = 1
-        else:
-            candidate = None
-            stable = 0
+        # --- debounce: kayan pencerede cogunluk oylamasi ------------------
+        history.append(detected)
+        counts = Counter(x for x in history if x is not None)
+        candidate, votes = counts.most_common(1)[0] if counts else (None, 0)
 
         if cooldown > 0:
             cooldown -= 1
-        elif candidate is not None and stable >= STABLE_FRAMES:
+        elif candidate is not None and votes >= needed_votes:
             sentence += candidate
-            stable = 0
+            history.clear()          # ayni harf hemen tekrar yazilmasin
             cooldown = COOLDOWN_FRAMES
             flash = 8
 
         # --- arayuz -----------------------------------------------------
         draw_roi(frame, rx1, ry1, rx2, ry2, detected is not None)
-        draw_progress(frame, rx1, ry2, rx2 - rx1, stable / STABLE_FRAMES)
+        draw_progress(frame, rx1, ry2, rx2 - rx1, votes / needed_votes)
 
         if candidate is not None:
             cv2.putText(frame, candidate, (rx1, ry1 - 18), FONT, 1.2, AMBER, 3, cv2.LINE_AA)
