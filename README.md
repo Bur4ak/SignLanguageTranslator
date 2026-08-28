@@ -9,13 +9,14 @@ YOLOv8 · OpenCV · CUDA 12.8
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.11%20%2B%20cu128-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org)
 [![Ultralytics](https://img.shields.io/badge/Ultralytics-8.4.131-0B23A9)](https://ultralytics.com)
 [![mAP50](https://img.shields.io/badge/test%20mAP50-0.953-16a34a)](#results)
-[![Speed](https://img.shields.io/badge/inference-2.2%20ms%20%7C%20~450%20FPS-2563eb)](#inference-speed)
+[![Speed](https://img.shields.io/badge/end--to--end-131%20FPS-2563eb)](#inference-speed)
 [![License](https://img.shields.io/badge/license-MIT-8a8a8a)](LICENSE)
 
 <img src="assets/hero.png" width="820" alt="Translator interface">
 
-<sub>Interface rendered with the application's own drawing code over a validation image.
-ROI brackets, live confidence, debounce progress bar, candidate panel, subtitle strip.</sub>
+<sub>Rendered with the application's own detection and drawing code over a validation image.
+The hand is deliberately off-centre: brackets follow wherever the model finds it. Live confidence,
+vote progress bar, candidate panel, and a spelling correction in the subtitle strip.</sub>
 
 </div>
 
@@ -23,9 +24,10 @@ ROI brackets, live confidence, debounce progress bar, candidate panel, subtitle 
 
 ## Overview
 
-A webcam window that reads ASL fingerspelling and types it into a subtitle strip. The model
-runs on a cropped region of interest, predictions are debounced across frames before a letter
-is committed, and the resulting text can be edited with the keyboard and saved to disk.
+A webcam window that reads ASL fingerspelling and types it into a subtitle strip. The hand is
+located anywhere in frame and tracked between frames, predictions are pooled over a short sliding
+window before a letter is committed, and each finished word is passed through a confusion-aware
+spelling correction. The resulting text can be edited with the keyboard and saved to disk.
 
 | | |
 |---|---|
@@ -33,7 +35,7 @@ is committed, and the resulting text can be edited with the keyboard and saved t
 | **Model** | YOLOv8n — 3.0 M parameters, 8.1 GFLOPs |
 | **Training data** | 504 unique source images (1512 after 3× augmentation) |
 | **Test mAP50** | **0.953** on 72 held-out images |
-| **Latency** | **2.2 ms/frame** end to end (~450 FPS) |
+| **Latency** | **7.6 ms/frame** end to end (131 FPS) |
 | **Training time** | 7.4 minutes, 65 epochs, RTX 5070 Ti |
 
 ---
@@ -41,20 +43,25 @@ is committed, and the resulting text can be edited with the keyboard and saved t
 ## Pipeline
 
 ```mermaid
-flowchart LR
-    A["Webcam<br/>1280×720 @ 30 FPS"] --> B["Mirror flip"]
-    B --> C["ROI crop<br/>346×346 centre square"]
-    C --> D["YOLOv8n<br/>1.0 ms"]
+flowchart TB
+    A["Webcam 1280×720 @ 30 FPS"] --> B{"Hand tracked?"}
+    B -- no --> S["Grid scan<br/>21 windows, one batch<br/>20 ms"]
+    S --> B
+    B -- yes --> C["Crop 1.7× last box<br/>hand fills ~50%"]
+    C --> D["YOLOv8n<br/>7.6 ms"]
     D --> E{"conf ≥ 0.70?"}
     E -- no --> F["No letter emitted"]
     E -- yes --> G["Majority vote<br/>5 of last 6 frames"]
-    G --> H["Cooldown<br/>4 frames"]
-    H --> I["Append to subtitle strip"]
-    F -.-> B
-    I -.-> B
+    G --> H["Cooldown 4 frames"]
+    H --> I["Append letter"]
+    I --> J{"space pressed?"}
+    J -- yes --> K["Confusion-aware<br/>spell correction"]
+    K --> L["Subtitle strip"]
+    J -- no --> L
 ```
 
-The ROI crop is the load-bearing design decision — see [Design decisions](#design-decisions).
+Locating the hand before classifying it is the load-bearing design decision — see
+[Design decisions](#design-decisions).
 
 ---
 
@@ -100,16 +107,21 @@ independent small samples agreeing makes it a real weakness rather than noise.
 
 ### Inference speed
 
-```
-preprocess   0.1 ms
-inference    1.0 ms
-postprocess  1.1 ms
-─────────────────────
-total        2.2 ms/frame     ≈ 450 FPS
-```
+Ultralytics reports 1.0 ms of pure model time per image. End-to-end application timings,
+measured on synthetic 1280×720 frames, include crop, preprocessing, NMS and Python overhead:
 
-The 30 FPS webcam is the bottleneck by a factor of 15, so the decision window is bounded by
-human hand-holding speed rather than by compute.
+| Path | Per frame | FPS |
+|---|---|---|
+| Hand tracked (normal case) | 7.6 ms | **131** |
+| Grid scan, hand found | 20 ms | 50 |
+| Grid scan, empty frame (worst case) | 14.8 ms | 67 |
+
+The grid scan runs only while no hand is tracked. Batching its 21 windows into a single
+`predict` call rather than looping matters a great deal here — the loop took ~150 ms, which
+would have made the window visibly stutter whenever the hand left frame.
+
+Even the worst path clears the 30 FPS webcam by more than 2×, so the decision window is bounded
+by human hand-holding speed rather than by compute.
 
 ---
 
@@ -210,27 +222,56 @@ A trained `best.pt` ships with the repository, so the translator runs without tr
 | <kbd>b</kbd> | Backspace |
 | <kbd>s</kbd> | Save text to `output/` |
 | <kbd>d</kbd> | Diagnostics — top 3 candidate letters with confidences |
-| <kbd>+</kbd> / <kbd>-</kbd> | Resize the ROI square |
+| <kbd>a</kbd> | Toggle spelling correction |
+| <kbd>r</kbd> | Toggle tracking / fixed-box mode |
+| <kbd>+</kbd> / <kbd>-</kbd> | Resize the box in fixed mode |
 
-Place your hand inside the bracketed square. Grey brackets mean nothing is detected, green means
-a detection above threshold. The amber bar fills as the prediction holds steady; when it
-completes, the letter joins the subtitle strip.
+The app starts in **fixed-box mode**: hold your hand inside the bracketed square at the centre.
+The amber bar fills as the vote accumulates; when it completes, the letter joins the subtitle
+strip. Pressing space corrects the word just finished, and the substitution is shown above the
+text.
+
+<kbd>r</kbd> switches to **free tracking**, where the brackets follow the hand anywhere in frame.
+That is more comfortable, but it also exposes the whole background to the model — a face or a
+patterned duvet can be picked up as a letter. Fixed-box mode is the default because it makes that
+impossible by construction.
 
 ---
 
 ## Design decisions
 
-### ROI cropping closes a scale domain gap
+### Locate first, then classify — closing a scale domain gap
 
 In the training images the hand fills roughly 70% of the frame. On a 1280×720 webcam at a
 comfortable distance it occupies closer to 10% — a scale the network has never seen. Feeding the
 full frame produces either no detections or confidences below threshold, regardless of how good
 the reported mAP is.
 
-Instead, a fixed square at the centre of the view is cropped and passed to the model alone. The
-model's input then resembles the training distribution, and detections are mapped back to
-full-frame coordinates for display. As a side effect the model processes ~346×346 pixels rather
-than 1280×720.
+The first version solved this with a fixed square at the centre of the view: crop it, classify
+it, map the box back. That worked, but it forced the user to hold their hand inside a box, which
+is the most obvious tell that a demo is fragile.
+
+Free tracking (<kbd>r</kbd>) keeps the crop and drops the box:
+
+- **Tracked.** The region processed is the last known hand box scaled by 1.7. The hand fills
+  roughly half of it, close enough to the training distribution to detect confidently, and both
+  the new location and the letter come out of the same pass — 7.6 ms.
+- **Lost.** Twenty-one overlapping square windows tile the frame and go to the model as **one
+  batched call**. Only the location is needed here, so it runs at `imgsz=320` and `conf=0.30`.
+  Measured detection down to a 140 px hand in a 1280×720 frame.
+
+Batching the scan is not a micro-optimisation. Looping over the 21 windows took ~150 ms per
+frame, which turns into a visible stutter every time the hand leaves the frame; one batched call
+is ~20 ms.
+
+**Tracking needs two thresholds, not one.** Locking on requires `conf ≥ 0.60`; *staying* locked
+requires `conf ≥ 0.45`. An earlier version only asked whether the crop returned any box at all,
+and since the detection pass runs at `conf = 0.10` to populate the candidate panel, almost
+anything qualifies — once the tracker latched onto a face or a piece of furniture it never let
+go. The release threshold drops the lock after 6 consecutive low-confidence frames.
+
+Because the background is exposed to the model in this mode, the fixed box remains the default
+and free tracking is opt-in.
 
 ### Debounce converts frame-level noise into stable text
 
@@ -251,6 +292,26 @@ a *wrong letter*. For a text-entry interface a miss costs one repeated gesture; 
 costs a backspace and breaks reading flow. Combined with debouncing, a transient K→V flicker has
 to win 5 of 6 frames to reach the output.
 
+### Spelling correction reuses the measured confusion matrix
+
+The model's errors are not uniformly distributed: A↔T, K↔V, V↔W and Y↔I account for most of
+them, because those hand shapes genuinely resemble each other. A plain edit-distance corrector
+throws that information away.
+
+Instead, substitutions between measured-confusable letters cost less than arbitrary ones — 0.35
+for A↔T against 1.0 for an unrelated pair. The correction applied on <kbd>space</kbd> therefore
+prefers the word the model was *likely* to have mangled:
+
+```
+HELLT  →  HELLO        VATER  →  WATER        HOVSE  →  HOUSE
+KAT    →  CAT          MAME   →  NAME         XQZJ   →  (unchanged)
+```
+
+The cost budget scales with word length (`0.34 × len`, minimum 1.0), so a short word gets one
+cheap edit and nonsense is left alone rather than forced onto the nearest dictionary entry.
+The bundled list in `resources/words_en.txt` holds 1195 common English words and can be swapped
+for any larger wordlist.
+
 ### Capture is self-labelling
 
 `capture_data.py` uses the current model to locate the hand and overrides the predicted class
@@ -268,6 +329,9 @@ captured images are silently ignored on the next training run.
 ├── evaluate.py                  val/test comparison as an overfit check
 ├── capture_data.py              self-labelling webcam capture
 ├── signLanguageTranslator.py    live translator
+├── autocorrect.py               confusion-aware spelling correction
+├── resources/
+│   └── words_en.txt             1195-word English dictionary
 ├── tools/
 │   └── make_report_assets.py    regenerates every chart in this README
 ├── data/
@@ -305,7 +369,8 @@ L are absent from it entirely. Individual per-class scores should not be read as
 
 - [ ] Fine-tune on webcam-captured samples across all 26 letters
 - [ ] Temporal model for J and Z
-- [ ] Word-level autocorrect over the emitted character stream
+- [x] Word-level autocorrect over the emitted character stream
+- [x] Remove the fixed ROI box in favour of hand tracking
 - [ ] ONNX / TensorRT export for deployment beyond a CUDA workstation
 
 ---

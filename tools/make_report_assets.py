@@ -62,19 +62,23 @@ plt.rcParams.update({
 
 # ---------------------------------------------------------------- 1. hero
 def make_hero(model):
-    """Uygulamanin gercek cizim kodunu bir veri seti goruntusu uzerinde calistirir."""
+    """
+    Uygulamanin gercek tespit + cizim kodunu bir veri seti goruntusu uzerinde
+    calistirir. El bilerek kadrajin kenarina konuyor: sabit kare kalkti,
+    parantezler modelin buldugu yere oturuyor.
+    """
     h, w = 720, 1280
+    active_h = h - app.BAR_HEIGHT
+
     src = None
     for letter in ("F", "H", "U", "S"):
-        for p in sorted((PROJECT_ROOT / "data/valid/images").glob(f"{letter}*")):
-            lab = PROJECT_ROOT / "data/valid/labels" / (p.stem + ".txt")
+        for q in sorted((PROJECT_ROOT / "data/valid/images").glob(f"{letter}*")):
+            lab = PROJECT_ROOT / "data/valid/labels" / (q.stem + ".txt")
             if not lab.exists():
                 continue
-            img = cv2.imread(str(p))
+            img = cv2.imread(str(q))
             ih, iw = img.shape[:2]
             _, cxr, cyr, bwr, bhr = map(float, lab.read_text().split())
-            # Etiket kutusunu kare + pay ile genislet: el kadraji doldursun,
-            # yani ROI icerigi egitim dagilimina benzesin
             side = int(max(bwr * iw, bhr * ih) * 1.25)
             ccx, ccy = int(cxr * iw), int(cyr * ih)
             x1 = max(ccx - side // 2, 0)
@@ -87,45 +91,36 @@ def make_hero(model):
         print("  hero atlandi: valid goruntusu bulunamadi")
         return
 
-    # Arka plan: karartilmis, bulaniklastirilmis genis kadraj (los oda etkisi)
-    bg = cv2.GaussianBlur(cv2.resize(src, (w, h)), (0, 0), 26)
-    frame = (bg * 0.30).astype(np.uint8)
+    # Los oda arka plani + eli merkezden uzaga yerlestir
+    frame = (cv2.GaussianBlur(cv2.resize(src, (w, h)), (0, 0), 26) * 0.30).astype(np.uint8)
+    hand_px, hx, hy = 300, 730, 120
+    frame[hy:hy + hand_px, hx:hx + hand_px] = cv2.resize(src, (hand_px, hand_px))
 
-    roi_size = int(min(h - app.BAR_HEIGHT, w) * app.ROI_RATIO)
-    half = roi_size // 2
-    cx, cy = w // 2, (h - app.BAR_HEIGHT) // 2
-    rx1, ry1, rx2, ry2 = cx - half, cy - half, cx + half, cy + half
-    frame[ry1:ry2, rx1:rx2] = cv2.resize(src, (rx2 - rx1, ry2 - ry1))
-
-    roi = frame[ry1:ry2, rx1:rx2]
-    res = model.predict(roi, conf=app.DEBUG_CONF, imgsz=640, device=0, verbose=False)[0]
-
-    cands = []
-    if res.boxes is not None and len(res.boxes) > 0:
-        for i in res.boxes.conf.argsort(descending=True)[:3]:
-            i = int(i)
-            cands.append((model.names[int(res.boxes.cls[i])],
-                          float(res.boxes.conf[i]),
-                          tuple(map(int, res.boxes.xyxy[i]))))
+    # Uygulamanin kendi tespit yolu: once ara, sonra kirpip siniflandir
+    found = app.scan_for_hand(model, frame, w, active_h)
+    crop_region = app.square_region(found, w, active_h, app.TRACK_MARGIN) if found else None
+    cands = app.detect_in(model, frame, crop_region, app.DEBUG_CONF) if crop_region else None
+    cands = cands or []
 
     if cands:
         name, conf, (bx1, by1, bx2, by2) = cands[0]
-        cv2.rectangle(frame, (rx1 + bx1, ry1 + by1), (rx1 + bx2, ry1 + by2), app.GREEN, 2)
-        cv2.putText(frame, f"{name} {conf:.2f}", (rx1 + bx1, ry1 + by1 - 10),
+        cv2.rectangle(frame, (bx1, by1), (bx2, by2), app.GREEN, 2)
+        cv2.putText(frame, f"{name} {conf:.2f}", (bx1, by1 - 10),
                     app.FONT, 0.9, app.GREEN, 2, cv2.LINE_AA)
-        cv2.putText(frame, name, (rx1, ry1 - 18), app.FONT, 1.2, app.AMBER, 3, cv2.LINE_AA)
-
-    app.draw_roi(frame, rx1, ry1, rx2, ry2, bool(cands))
-    app.draw_progress(frame, rx1, ry2, rx2 - rx1, 0.62)
+        app.draw_brackets(frame, crop_region, app.GREEN)
+        app.draw_progress(frame, crop_region, 0.62)
+        cv2.putText(frame, name, (crop_region[0], crop_region[1] - 18),
+                    app.FONT, 1.2, app.AMBER, 3, cv2.LINE_AA)
 
     cv2.putText(frame, "candidates", (w - 250, 40), app.FONT, 0.6, app.GREY, 1, cv2.LINE_AA)
-    for j, (name, conf, _) in enumerate(cands):
+    for j, (name, conf, _) in enumerate(cands[:3]):
         color = app.GREEN if conf >= app.CONF_THRESHOLD else app.GREY
         cv2.putText(frame, f"{j + 1}. {name}   {conf:.2f}", (w - 250, 76 + j * 36),
                     app.FONT, 0.85, color, 2, cv2.LINE_AA)
 
-    cv2.putText(frame, "451.3 FPS", (18, 34), app.FONT, 0.7, app.GREEN, 2, cv2.LINE_AA)
-    app.draw_subtitle_bar(frame, "HELLO WORLD", h, w)
+    cv2.putText(frame, "131.4 FPS  |  track  |  spell:on", (18, 34),
+                app.FONT, 0.7, app.GREEN, 2, cv2.LINE_AA)
+    app.draw_subtitle_bar(frame, "HELLO WORLD", "HELLT -> HELLO", h, w)
 
     cv2.imwrite(str(ASSETS / "hero.png"), frame)
     print("  hero.png")
