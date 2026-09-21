@@ -1,11 +1,14 @@
-# PyTorch'u ONCE ve AYRI kur - PyPI'daki varsayilan tekerlek Windows'ta CPU-only'dir
-# ve RTX 50xx (Blackwell, sm_120) kartlarda GPU gorunmez:
+# Install PyTorch FIRST and SEPARATELY. The default PyPI wheel is CPU-only on
+# Windows, and on RTX 50xx (Blackwell, sm_120) cards the GPU is invisible to it:
 #
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
 #
-# Dogrulama:  python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
-# Beklenen:   2.11.0+cu128 True
+# Verify:    python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+# Expected:  2.11.0+cu128 True
+#
+# Without a CUDA GPU the scripts fall back to CPU (slower, but they run).
 
 ultralytics>=8.4.0
 opencv-python>=4.10
 numpy>=2.0
+matplotlib>=3.8      # tools/make_report_assets.py

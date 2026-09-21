@@ -1,9 +1,9 @@
-# Sanal ortam - 4.9 GB, asla commit edilmez
+# Virtual environment - 4.9 GB, never committed
 .venv/
 venv/
 
-# Veri seti - 29 MB, 1728 goruntu.
-# data.yaml commit ediliyor; icindeki Roboflow linkinden yeniden indirilebilir.
+# Dataset - 29 MB, 1728 images.
+# data.yaml is committed; the Roboflow link inside it re-downloads everything.
 data/train/
 data/valid/
 data/test/
@@ -11,21 +11,21 @@ data/*.cache
 data/*/labels.cache
 data/data.yaml.roboflow.bak
 
-# Onceden egitilmis agirliklar - Ultralytics ilk calistirmada kendisi indirir.
-# Basindaki / kok dizini sabitler; runs/asl_v1/weights/best.pt commit ediliyor.
+# Pretrained weights - Ultralytics downloads them on first run.
+# The leading / anchors to the repo root; runs/asl_v1/weights/best.pt IS committed.
 yolov8n.pt
 yolo*.pt
 /weights/
 
-# Egitim ciktilari: best.pt ve grafikler commit ediliyor (README'de referans var),
-# gerisi yerel kalir
+# Training outputs: best.pt and the plots are committed (referenced by the README),
+# everything else stays local
 runs/detect/
 runs/*/weights/last.pt
 runs/*/train_batch*.jpg
 runs/*/val_batch*.jpg
 runs/*/labels.jpg
 
-# Uygulama ciktilari
+# Application output
 output/
 
 # Python
@@ -33,7 +33,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
-# Yedekler / editor
+# Backups / editors
 *.bak
 _yedek_*
 .vscode/

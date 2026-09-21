@@ -1,7 +1,6 @@
-# Ultralytics, gorece yollari bu dosyanin bulundugu klasore gore cozer.
-# Roboflow'un urettigi "../train/images" bu yuzden yanlisti (bir ust klasoru
-# isaret ediyordu). Mutlak 'path' + gorece alt yollar en guvenlisi.
-path: C:/Projects/signLanguage/data
+# No 'path' key on purpose: Ultralytics then uses this file's own directory
+# (data/) as the dataset root, so the config works wherever the repo is cloned.
+# Roboflow's export used "../train/images", which pointed one level too high.
 train: train/images
 val: valid/images
 test: test/images

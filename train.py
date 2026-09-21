@@ -1,12 +1,12 @@
 """
-ASL Alfabesi - YOLOv8 egitim betigi.
+ASL alphabet - YOLOv8 training script.
 
-Calistirma (proje ana dizininden):
+Run (from the project root):
     .venv\\Scripts\\python.exe train.py
 
-Cikti:  runs/asl_v1/weights/best.pt  (en iyi val skoruna sahip agirliklar)
-        runs/asl_v1/weights/last.pt  (son epoch)
-        runs/asl_v1/results.png      (loss egrileri - overfit buradan okunur)
+Output: runs/asl_v1/weights/best.pt  (weights with the best validation score)
+        runs/asl_v1/weights/last.pt  (final epoch)
+        runs/asl_v1/results.png      (loss curves - overfitting is read from here)
         runs/asl_v1/confusion_matrix_normalized.png
 """
 
@@ -15,26 +15,27 @@ from pathlib import Path
 import torch
 from ultralytics import YOLO
 
-# ---------------------------------------------------------------- ayarlar
+# ---------------------------------------------------------------- settings
 PROJECT_ROOT = Path(__file__).resolve().parent
 DATA_YAML = PROJECT_ROOT / "data" / "data.yaml"
 
-MODEL = "yolov8n.pt"   # 3.2M parametre. 504 essiz goruntu icin 's' fazla ezberler.
-EPOCHS = 100           # 5070 Ti'de epoch ~10 sn -> toplam ~15 dk
+MODEL = "yolov8n.pt"   # 3.2M parameters. 's' overfits 504 unique images too easily.
+EPOCHS = 100           # ~10 s/epoch on a 5070 Ti -> ~15 min total
 IMGSZ = 640
 BATCH = 16
-PATIENCE = 20          # 20 epoch val iyilesmezse egitim kendi durur
+PATIENCE = 20          # stop on its own if val does not improve for 20 epochs
 SEED = 42
 RUN_NAME = "asl_v1"
 
 
 def check_gpu() -> None:
-    """CPU build ile 'device=0' vermek anlasilmasi zor hatalar uretir; basta yakala."""
+    """Passing 'device=0' to a CPU build produces confusing errors; catch it up front."""
     if not torch.cuda.is_available():
         raise SystemExit(
-            "\n[HATA] torch GPU'yu goremiyor.\n"
-            f"        Kurulu surum: {torch.__version__}\n"
-            "        Blackwell (RTX 50xx) icin cu128 build sart:\n"
+            "\n[ERROR] torch cannot see a GPU.\n"
+            f"        Installed version: {torch.__version__}\n"
+            "        Training on CPU is impractical (hours instead of minutes).\n"
+            "        Blackwell (RTX 50xx) needs the cu128 build:\n"
             "        .venv\\Scripts\\python.exe -m pip install --force-reinstall "
             "torch torchvision --index-url https://download.pytorch.org/whl/cu128\n"
         )
@@ -47,7 +48,7 @@ def main() -> None:
     check_gpu()
 
     if not DATA_YAML.exists():
-        raise SystemExit(f"[HATA] data.yaml bulunamadi: {DATA_YAML}")
+        raise SystemExit(f"[ERROR] data.yaml not found: {DATA_YAML}")
 
     model = YOLO(MODEL)
 
@@ -56,32 +57,32 @@ def main() -> None:
         epochs=EPOCHS,
         imgsz=IMGSZ,
         batch=BATCH,
-        device=0,              # RTX 5070 Ti
-        workers=4,             # Windows'ta 8 worker zaman zaman kilitleniyor
-        cache=False,           # 'ram' Windows'ta her worker'a kopyalanir -> bad allocation
-        amp=True,              # mixed precision: ~2x hiz, Blackwell'de sorunsuz
-        seed=SEED,             # tekrarlanabilirlik
+        device=0,
+        workers=4,             # 8 workers occasionally deadlock on Windows
+        cache=False,           # 'ram' is copied per worker on Windows -> bad allocation
+        amp=True,              # mixed precision: ~2x faster, fine on Blackwell
+        seed=SEED,             # reproducibility
         patience=PATIENCE,     # early stopping
-        plots=True,            # loss egrileri + confusion matrix + PR curve
+        plots=True,            # loss curves + confusion matrix + PR curve
         val=True,
-        fliplr=0.5,            # ayna cevirme: sol elle de calismasini saglar
-        project=str(PROJECT_ROOT / "runs"),  # nereden calistirilirsa calistirilsin ayni yer
+        fliplr=0.5,            # horizontal flip: makes it work with the left hand too
+        project=str(PROJECT_ROOT / "runs"),  # same place regardless of the working directory
         name=RUN_NAME,
-        exist_ok=False,        # ayni isim varsa asl_v12, asl_v13... diye artirir
+        exist_ok=False,        # if the name exists, increments to asl_v12, asl_v13...
         verbose=True,
     )
 
     best = Path(model.trainer.best)
     print("\n" + "=" * 60)
-    print("EGITIM BITTI")
+    print("TRAINING FINISHED")
     print(f"  best.pt : {best}")
     print(f"  last.pt : {best.with_name('last.pt')}")
-    print(f"  grafik  : {best.parent.parent / 'results.png'}")
-    print("\nSiradaki adim:  .venv\\Scripts\\python.exe evaluate.py")
+    print(f"  plots   : {best.parent.parent / 'results.png'}")
+    print("\nNext step:  .venv\\Scripts\\python.exe evaluate.py")
     print("=" * 60)
 
 
 if __name__ == "__main__":
-    # Windows 'spawn' ile yeni surec acar; bu guard olmadan dataloader
-    # worker'lari betigi bastan calistirir ve sonsuz donguye girer.
+    # Windows starts new processes with 'spawn'; without this guard the dataloader
+    # workers re-run the script from the top and loop forever.
     main()

@@ -1,3 +1,7 @@
+<p align="right">
+  <b>English</b> &nbsp;·&nbsp; <a href="README.tr.md">Türkçe</a>
+</p>
+
 <div align="center">
 
 # SignLanguageTranslator
@@ -198,6 +202,13 @@ Verify before training — the `+cu128` suffix is the part that matters:
 2.11.0+cu128 True
 ```
 
+> [!NOTE]
+> **No NVIDIA GPU?** The translator, evaluation and capture scripts fall back to CPU
+> automatically — expect tens of milliseconds per frame instead of 7.6 ms, still usable.
+> Training (`train.py`) requires CUDA.
+> **Linux / macOS:** use `.venv/bin/python` in place of `.venv\Scripts\python.exe` and pick the
+> PyTorch wheel for your platform from [pytorch.org](https://pytorch.org/get-started/locally/).
+
 ---
 
 ## Usage
@@ -211,6 +222,8 @@ Verify before training — the `+cu128` suffix is the part that matters:
 ```
 
 A trained `best.pt` ships with the repository, so the translator runs without training first.
+`capture_data.py` accepts `--n` (samples per letter, default 20) and `--prefix` (file name
+prefix, default `webcam`) so that samples from different people stay distinguishable.
 
 ### Translator controls
 

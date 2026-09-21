@@ -1,82 +1,90 @@
 """
-Gercek zamanli ASL alfabesi cevirmeni.
+Real-time ASL alphabet translator.
 
-Calistirma:
+Run:
     .venv\\Scripts\\python.exe signLanguageTranslator.py
 
-Klavye:
-    q      cikis
-    c      metni temizle
-    space  bosluk ekle (son kelimeyi duzeltir)
-    b      son harfi sil (backspace)
-    s      metni output/ altina .txt olarak kaydet
-    d      teshis: en yuksek 3 aday harfi ve guvenlerini goster
-    a      kelime duzeltmesini ac/kapat
-    r      sabit kare <-> serbest takip (varsayilan: sabit kare)
-    +/-    sabit kare modunda kare boyutu
+Keys:
+    q      quit
+    c      clear text
+    space  insert space (corrects the last word)
+    b      delete the last letter (backspace)
+    s      save the text as .txt under output/
+    d      diagnostics: show the top 3 candidate letters and their confidences
+    a      toggle spelling correction
+    r      fixed box <-> free tracking (default: fixed box)
+    +/-    box size in fixed-box mode
 
-Tasarim notu (olcek uyusmazligi):
-Egitim goruntulerinde el kadraji ~%70 dolduruyordu; webcam'de ~%10 kalir ve
-model bu olcegi hic gormedigi icin bulamaz. Cozum tam kareyi modele vermek
-DEGIL, her zaman elin buyuk gorundugu bir kare bolgeyi kirpip vermek.
-Kirpilan bolge moda gore degisir:
+Design note (scale mismatch):
+In the training images the hand filled ~70% of the frame; on a webcam it is
+closer to ~10%, a scale the model has never seen, so it cannot find it. The fix
+is NOT to feed the full frame to the model but to always crop and feed a square
+region in which the hand appears large. Which region is cropped depends on the mode:
 
-    SABIT KARE : kadrajin ortasindaki sabit kare
-    TAKIP      : son bilinen el kutusunun 1.7 kati; el kayipsa izgara
-                 taramasi (21 pencere, tek toplu predict) konumu bulur
+    FIXED BOX : a fixed square at the centre of the frame
+    TRACKING  : 1.7x the last known hand box; when the hand is lost, a grid
+                scan (21 windows, one batched predict) locates it again
 
-Varsayilan SABIT KARE modudur: tespit alani kadrajin ortasiyla sinirlidir, arka
-plandaki yuz veya mobilya modele hic ulasmaz. 'r' serbest takibi acar - elini
-istedigin yerde tutabilirsin, ama arka plan da modele girer.
+FIXED BOX is the default: the detection area is limited to the centre of the
+frame, so a face or furniture in the background never reaches the model. 'r'
+turns on free tracking - you can hold your hand anywhere, but the background
+gets fed to the model too.
 
-Takipte kilit iki esikle korunur: kilitlenmek icin SEARCH_CONF (0.60), kilidi
-surdurmek icin TRACK_KEEP_CONF (0.45). Ikincisi olmadan yanlis bir nesneye
-kilitlenildiginde hic birakilmiyordu.
+Tracking guards its lock with two thresholds: SEARCH_CONF (0.60) to lock on,
+TRACK_KEEP_CONF (0.45) to keep the lock. Without the second one, a lock on the
+wrong object was never released.
 """
 
+import sys
 import time
 from collections import Counter, deque
 from pathlib import Path
 
 import cv2
+import torch
 from ultralytics import YOLO
 
 from autocorrect import Autocorrect
 
-# ---------------------------------------------------------------- ayarlar
+# ---------------------------------------------------------------- settings
 PROJECT_ROOT = Path(__file__).resolve().parent
 RUNS_DIR = PROJECT_ROOT / "runs"
 OUTPUT_DIR = PROJECT_ROOT / "output"
 
+DEVICE = 0 if torch.cuda.is_available() else "cpu"   # CPU works, just slower
+
 CAM_INDEX = 0
 CAM_WIDTH, CAM_HEIGHT = 1280, 720
+# DirectShow avoids the ~5 s start-up delay of the default MSMF backend on
+# Windows; other platforms pick their own default.
+CAM_BACKEND = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
 
-CONF_THRESHOLD = 0.70    # harfin yazilmasi icin gereken guven
-SEARCH_CONF = 0.60       # izgara taramasinin kilitlenmesi icin gereken guven.
-                         # Dusuk tutunca (0.30) yatak, yuz gibi arka plan
-                         # nesnelerine kilitleniyordu.
-TRACK_KEEP_CONF = 0.45   # kilidi SURDURMEK icin gereken guven. Bunun altina
-                         # dusen kareler "kayip" sayilir - aksi halde
-                         # DEBUG_CONF neredeyse her zaman bir kutu dondurdugu
-                         # icin yanlis bir nesneye kilitlenince hic birakilmaz.
-DEBUG_CONF = 0.10        # 'd' ekraninda rakip harfleri gorebilmek icin
+CONF_THRESHOLD = 0.70    # confidence required to commit a letter
+SEARCH_CONF = 0.60       # confidence required for the grid scan to lock on.
+                         # Lower (0.30) locked onto background objects such as
+                         # the bed or a face.
+TRACK_KEEP_CONF = 0.45   # confidence required to KEEP the lock. Frames below
+                         # this count as "lost" - otherwise DEBUG_CONF almost
+                         # always returns a box, so a lock on the wrong object
+                         # would never be released.
+DEBUG_CONF = 0.10        # so the 'd' overlay can show the competing letters
 
-WINDOW_FRAMES = 6        # ~0.2 sn @30fps: karar penceresinin uzunlugu
-VOTE_RATIO = 0.8         # pencerede bu oranda ayni harf gorulurse yaz (6'da 5).
-                         # "ust uste N kare ayni" kurali tek bir kare kaymasinda
-                         # sayaci sifirlar; oylama bir kare kaybini affediyor.
-COOLDOWN_FRAMES = 4      # yazdiktan sonra sessizlik; elini indirirken 2. kez tetiklemesin
+WINDOW_FRAMES = 6        # ~0.2 s @30fps: length of the decision window
+VOTE_RATIO = 0.8         # commit when this share of the window agrees (5 of 6).
+                         # A "same letter N frames in a row" rule resets the
+                         # counter on a single dropped frame; voting forgives one.
+COOLDOWN_FRAMES = 4      # silence after a commit; lowering the hand must not retrigger
 
-TRACK_MARGIN = 1.70      # kilitliyken islenen bolge = son kutunun bu kati.
-                         # 1.7'de el kirpimin ~%59'unu doldurur; egitimdeki ~%70'e
-                         # yakin oldugu icin tek gecis yetiyor.
-LOST_PATIENCE = 6        # bu kadar kare bulunamazsa izgara taramasina don
-SCAN_WINDOW_RATIO = 0.55 # izgara penceresi = kisa kenarin bu orani
-SCAN_STRIDE_RATIO = 0.5  # pencereler bu oranda ust uste biner
-SCAN_IMGSZ = 320         # tarama sadece "el nerede" sorusu - yari cozunurluk yeter
+TRACK_MARGIN = 1.70      # region processed while locked = last box times this.
+                         # At 1.7 the hand fills ~59% of the crop, close to the
+                         # ~70% seen in training, so one pass is enough.
+LOST_PATIENCE = 6        # frames without a hand before falling back to the grid scan
+SCAN_WINDOW_RATIO = 0.55 # grid window = this fraction of the short side
+SCAN_STRIDE_RATIO = 0.5  # windows overlap by this fraction
+SCAN_IMGSZ = 320         # the scan only asks "where is the hand" - half resolution is enough
 
-FIXED_ROI_RATIO = 0.55   # 'r' ile acilan sabit kare modunun boyutu
-MAX_VISIBLE_CHARS = 34   # altyazi seridine sigan harf sayisi
+FIXED_ROI_RATIO = 0.55   # size of the fixed box (default mode)
+MAX_VISIBLE_CHARS = 34   # characters that fit in the subtitle strip
 
 BAR_HEIGHT = 90
 FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -90,7 +98,7 @@ CYAN = (220, 190, 0)
 
 
 def find_best_weights() -> Path:
-    """En son egitilen kosunun best.pt'sini bulur."""
+    """Returns the best.pt of the most recently trained run."""
     found = sorted(
         RUNS_DIR.glob("*/weights/best.pt"),
         key=lambda p: p.stat().st_mtime,
@@ -105,8 +113,7 @@ def find_best_weights() -> Path:
 
 
 def open_camera() -> cv2.VideoCapture:
-    # CAP_DSHOW: Windows'ta varsayilan MSMF backend'i acilista ~5 sn bekletir.
-    cap = cv2.VideoCapture(CAM_INDEX, cv2.CAP_DSHOW)
+    cap = cv2.VideoCapture(CAM_INDEX, CAM_BACKEND)
     if not cap.isOpened():
         raise SystemExit(f"[ERROR] could not open camera {CAM_INDEX}.")
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAM_WIDTH)
@@ -115,7 +122,7 @@ def open_camera() -> cv2.VideoCapture:
 
 
 def square_region(box, w, h, margin):
-    """Kutunun etrafinda, kadraja sigdirilmis kare bolge."""
+    """Square region around the box, clamped to the frame."""
     x1, y1, x2, y2 = box
     cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
     side = int(min(max(x2 - x1, y2 - y1) * margin, min(w, h)))
@@ -125,7 +132,7 @@ def square_region(box, w, h, margin):
 
 
 def scan_regions(w, h):
-    """El kaybedildiginde taranan ust uste binen kare pencereler."""
+    """Overlapping square windows scanned when the hand is lost."""
     side = int(min(w, h) * SCAN_WINDOW_RATIO)
     stride = max(int(side * SCAN_STRIDE_RATIO), 1)
     xs = sorted({*range(0, max(w - side, 0) + 1, stride), max(w - side, 0)})
@@ -137,15 +144,15 @@ def scan_regions(w, h):
 
 def scan_for_hand(model, frame, w, h):
     """
-    El kaybedildiginde tum izgarayi TEK predict cagrisinda tarar.
-    21 pencereyi tek tek gondermek ~150 ms suruyordu; toplu gondermek
-    GPU'yu doldurdugu icin bunu bir kac milisaniyeye indiriyor.
-    Sinifi umursamiyoruz, sadece en yuksek guvenli kutunun yerini.
+    Scans the whole grid in ONE predict call when the hand is lost.
+    Sending the 21 windows one by one took ~150 ms; batching them fills the
+    GPU and brings that down to a few milliseconds.
+    The class is irrelevant here - only the location of the most confident box.
     """
     regions = list(scan_regions(w, h))
     crops = [frame[y1:y2, x1:x2] for x1, y1, x2, y2 in regions]
     results = model.predict(crops, conf=SEARCH_CONF, imgsz=SCAN_IMGSZ,
-                            device=0, verbose=False)
+                            device=DEVICE, verbose=False)
 
     best, best_conf = None, 0.0
     for (rx, ry, _, _), res in zip(regions, results):
@@ -162,10 +169,10 @@ def scan_for_hand(model, frame, w, h):
 
 def detect_in(model, frame, region, conf):
     """
-    Bolgeyi kirpip modeli kosar. Adaylari guvene gore sirali dondurur;
-    kutular tam kare koordinatlarina geri haritalanir.
-    NMS sinif bazli oldugu icin ayni el uzerinde A ve T ayri kutular olarak
-    birlikte cikabiliyor - 'd' ekrani bu listeden besleniyor.
+    Crops the region and runs the model. Returns candidates sorted by
+    confidence; boxes are mapped back to full-frame coordinates.
+    NMS is per class, so A and T can come out together as separate boxes on
+    the same hand - the 'd' overlay is fed from this list.
     """
     x1, y1, x2, y2 = region
     crop = frame[y1:y2, x1:x2]
@@ -173,7 +180,7 @@ def detect_in(model, frame, region, conf):
         return None
 
     boxes = model.predict(crop, conf=conf, imgsz=640,
-                          device=0, verbose=False)[0].boxes
+                          device=DEVICE, verbose=False)[0].boxes
     if boxes is None or len(boxes) == 0:
         return None
 
@@ -190,7 +197,7 @@ def detect_in(model, frame, region, conf):
 
 
 def draw_brackets(frame, region, color):
-    """Kose parantezleri - tam kutudan daha az goruntu kapatir."""
+    """Corner brackets - hide less of the image than a full rectangle."""
     x1, y1, x2, y2 = region
     arm = int((x2 - x1) * 0.18)
     for cx, cy, dx, dy in (
@@ -201,7 +208,7 @@ def draw_brackets(frame, region, color):
 
 
 def draw_progress(frame, region, ratio):
-    """Oylama ilerlemesi: kullanici harfin ne zaman yazilacagini gorsun."""
+    """Vote progress: lets the user see when the letter is about to be written."""
     x1, _, x2, y2 = region
     width = x2 - x1
     top = y2 + 14
@@ -212,7 +219,7 @@ def draw_progress(frame, region, ratio):
 
 
 def draw_subtitle_bar(frame, sentence, note, h, w):
-    """Alt seride canli altyazi. Yukseklik kare boyutundan hesaplanir, sabit degil."""
+    """Live subtitle in the bottom strip. Height is derived from the frame, not fixed."""
     top = h - BAR_HEIGHT
     cv2.rectangle(frame, (0, top), (w, h), BLACK, cv2.FILLED)
     cv2.line(frame, (0, top), (w, top), (45, 45, 45), 2)
@@ -230,6 +237,7 @@ def draw_subtitle_bar(frame, sentence, note, h, w):
 def main():
     weights = find_best_weights()
     print(f"[MODEL] {weights}")
+    print(f"[DEVICE] {DEVICE}" + ("" if DEVICE != "cpu" else "  (no CUDA GPU - expect lower FPS)"))
     model = YOLO(str(weights))
 
     speller = Autocorrect()
@@ -238,7 +246,7 @@ def main():
     cap = open_camera()
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    active_h = h - BAR_HEIGHT          # altyazi seridi tespit alanina dahil degil
+    active_h = h - BAR_HEIGHT          # the subtitle strip is not part of the detection area
     print(f"[CAMERA] {w}x{h}")
 
     needed_votes = max(2, round(WINDOW_FRAMES * VOTE_RATIO))
@@ -249,18 +257,19 @@ def main():
           " d=debug  a=autocorrect  r=tracking/fixed  +/-=box size")
 
     sentence = ""
-    history = deque(maxlen=WINDOW_FRAMES)   # son N karenin tahminleri
-    cooldown = 0            # yazdiktan sonraki sessizlik sayaci
-    flash = 0               # yeni harf eklendiginde kisa gorsel geri bildirim
+    history = deque(maxlen=WINDOW_FRAMES)   # predictions of the last N frames
+    cooldown = 0            # silence counter after a commit
+    flash = 0               # brief visual feedback when a letter is added
     debug = False
     autocorrect_on = True
-    auto_mode = False       # False: sabit kare (varsayilan), True: serbest takip.
-                            # Sabit kare varsayilan cunku tespit alanini kadrajin
-                            # ortasiyla sinirlar; arka plandaki yuz/mobilya
-                            # modele hic ulasmaz. Takip daha rahat ama daha riskli.
-    note, note_ttl = "", 0  # duzeltme bildirimi
+    auto_mode = False       # False: fixed box (default), True: free tracking.
+                            # Fixed box is the default because it limits the
+                            # detection area to the centre of the frame; a face
+                            # or furniture in the background never reaches the
+                            # model. Tracking is more comfortable but riskier.
+    note, note_ttl = "", 0  # correction notice
 
-    tracked = None          # elin bilinen son kutusu (tam kare koordinatlari)
+    tracked = None          # last known hand box (full-frame coordinates)
     lost = 0
     fixed_size = int(min(active_h, w) * FIXED_ROI_RATIO)
 
@@ -273,12 +282,12 @@ def main():
             break
         t0 = time.perf_counter()
 
-        frame = cv2.flip(frame, 1)   # ayna gorunumu: el hareketi sezgisel olsun
+        frame = cv2.flip(frame, 1)   # mirror view: hand movement feels natural
 
-        # --- eli bul, ayni gecişte siniflandir ---------------------------
-        # Kilitliyken tracked kutusunun 1.7 kati zaten yeterince sikı bir
-        # kirpim; ayri bir arama gecisine gerek yok. Kayipken izgara taramasi
-        # sadece konumu bulur, siniflandirma bir sonraki karede yapilir.
+        # --- locate the hand and classify it in the same pass -------------
+        # While locked, 1.7x the tracked box is already a tight enough crop;
+        # no separate search pass is needed. While lost, the grid scan only
+        # finds the location and classification happens on the next frame.
         candidates = []
         crop_region = None
 
@@ -310,7 +319,7 @@ def main():
             cv2.putText(frame, f"{detected} {best_conf:.2f}", (bx1, by1 - 10),
                         FONT, 0.9, GREEN, 2, cv2.LINE_AA)
 
-        # --- oylama penceresi -------------------------------------------
+        # --- voting window -------------------------------------------------
         history.append(detected)
         counts = Counter(x for x in history if x is not None)
         winner, votes = counts.most_common(1)[0] if counts else (None, 0)
@@ -319,11 +328,11 @@ def main():
             cooldown -= 1
         elif winner is not None and votes >= needed_votes:
             sentence += winner
-            history.clear()          # ayni harf hemen tekrar yazilmasin
+            history.clear()          # so the same letter is not written again immediately
             cooldown = COOLDOWN_FRAMES
             flash = 8
 
-        # --- arayuz -----------------------------------------------------
+        # --- overlay -------------------------------------------------------
         if auto_mode and crop_region:
             draw_brackets(frame, crop_region, GREEN)
         if crop_region:
@@ -360,14 +369,14 @@ def main():
         draw_subtitle_bar(frame, sentence, note, h, w)
         cv2.imshow("ASL Translator", frame)
 
-        # --- klavye -----------------------------------------------------
+        # --- keyboard ------------------------------------------------------
         key = cv2.waitKey(1) & 0xFF
         if key == ord("q"):
             break
         elif key == ord("c"):
             sentence, note, note_ttl = "", "", 0
         elif key == ord(" "):
-            # Bosluk = kelime sinirini isaretler; duzeltme burada uygulanir
+            # Space marks a word boundary; the correction is applied here
             head, _, last = sentence.rpartition(" ")
             fixed = speller.correct(last) if autocorrect_on and last else None
             if fixed:

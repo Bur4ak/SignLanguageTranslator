@@ -1,26 +1,26 @@
 """
-README icin gorselleri uretir.
+Generates the figures for the README.
 
-Calistirma:
+Run:
     .venv\\Scripts\\python.exe tools\\make_report_assets.py
 
-Ciktilar -> assets/
-    hero.png              arayuz gorunumu (gercek cizim fonksiyonlariyla)
-    training_curves.png   mAP egrileri + train/val loss ayrismasi
-    per_class.png         harf bazli test mAP50
-    fist_family.jpg       A / T / S karsilastirmasi
-    confusion_pairs.png   en sik karisan ciftler
+Outputs -> assets/
+    hero.png              interface view (drawn with the real drawing functions)
+    training_curves.png   mAP curves + train/val loss divergence
+    per_class.png         per-letter test mAP50
+    fist_family.jpg       A / T / S comparison
+    confusion_pairs.png   most frequent confusions
 """
 
 import csv
 import json
-import os
 import sys
 from pathlib import Path
 
 import cv2
 import matplotlib
 import numpy as np
+import torch
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -31,11 +31,12 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from ultralytics import YOLO
 
-import signLanguageTranslator as app   # gercek cizim fonksiyonlarini kullan
+import signLanguageTranslator as app   # reuse the real drawing functions
 
 ASSETS = PROJECT_ROOT / "assets"
 RUN_DIR = PROJECT_ROOT / "runs" / "asl_v1"
 NAMES = list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+DEVICE = 0 if torch.cuda.is_available() else "cpu"
 
 INK = "#1a1a1a"
 MUTED = "#8a8a8a"
@@ -63,9 +64,9 @@ plt.rcParams.update({
 # ---------------------------------------------------------------- 1. hero
 def make_hero(model):
     """
-    Uygulamanin gercek tespit + cizim kodunu bir veri seti goruntusu uzerinde
-    calistirir. El bilerek kadrajin kenarina konuyor: sabit kare kalkti,
-    parantezler modelin buldugu yere oturuyor.
+    Runs the application's real detection + drawing code over a dataset
+    image. The hand is deliberately placed off-centre: the fixed box is gone,
+    the brackets sit wherever the model finds the hand.
     """
     h, w = 720, 1280
     active_h = h - app.BAR_HEIGHT
@@ -88,15 +89,15 @@ def make_hero(model):
         if src is not None:
             break
     if src is None:
-        print("  hero atlandi: valid goruntusu bulunamadi")
+        print("  hero skipped: no valid image found")
         return
 
-    # Los oda arka plani + eli merkezden uzaga yerlestir
+    # Dim room background + place the hand away from the centre
     frame = (cv2.GaussianBlur(cv2.resize(src, (w, h)), (0, 0), 26) * 0.30).astype(np.uint8)
     hand_px, hx, hy = 300, 730, 120
     frame[hy:hy + hand_px, hx:hx + hand_px] = cv2.resize(src, (hand_px, hand_px))
 
-    # Uygulamanin kendi tespit yolu: once ara, sonra kirpip siniflandir
+    # The application's own detection path: search first, then crop and classify
     found = app.scan_for_hand(model, frame, w, active_h)
     crop_region = app.square_region(found, w, active_h, app.TRACK_MARGIN) if found else None
     cands = app.detect_in(model, frame, crop_region, app.DEBUG_CONF) if crop_region else None
@@ -126,7 +127,7 @@ def make_hero(model):
     print("  hero.png")
 
 
-# ------------------------------------------------------ 2. egitim egrileri
+# ------------------------------------------------------ 2. training curves
 def make_training_curves():
     rows = list(csv.DictReader(open(RUN_DIR / "results.csv")))
     ep = [int(r["epoch"]) for r in rows]
@@ -134,9 +135,9 @@ def make_training_curves():
     m5095 = [float(r["metrics/mAP50-95(B)"]) for r in rows]
     tr_box = [float(r["train/box_loss"]) for r in rows]
     va_box = [float(r["val/box_loss"]) for r in rows]
-    # Ultralytics 8.4.x'te fitness = mAP50-95 (best.pt metadatasinda dogrulandi:
-    # kaydedilen fitness degeri mAP50-95 ile birebir ayni). Eski surumlerdeki
-    # 0.1*mAP50 + 0.9*mAP50-95 agirlikli formul degil.
+    # In Ultralytics 8.4.x fitness = mAP50-95 (verified against best.pt metadata:
+    # the stored fitness value is identical to mAP50-95). Not the weighted
+    # 0.1*mAP50 + 0.9*mAP50-95 formula of older versions.
     best_i = int(np.argmax(m5095))
     best_ep = ep[best_i]
 
@@ -178,7 +179,7 @@ def make_training_curves():
     return best_ep
 
 
-# ------------------------------------------------------- 3. harf bazli mAP
+# ------------------------------------------------------- 3. per-class mAP
 def make_per_class(model, scores, counts):
     order = sorted(scores.items(), key=lambda kv: kv[1])
     letters = [k for k, _ in order]
@@ -192,7 +193,7 @@ def make_per_class(model, scores, counts):
         ax.text(b.get_x() + b.get_width() / 2, v + 0.015, f"{v:.2f}",
                 ha="center", fontsize=8.5, color=MUTED)
 
-    # Ornek sayisi olmadan bu grafik yaniltici: 0.99'larin cogu 1-3 orneklik
+    # Without sample counts this chart misleads: most of the 0.99s rest on 1-3 samples
     ax.set_xticks(range(len(letters)),
                   [f"{k}\n{counts.get(k, 0)}" for k in letters], fontsize=10)
     ax.tick_params(axis="x", length=0)
@@ -220,7 +221,7 @@ def make_per_class(model, scores, counts):
     print("  per_class.png")
 
 
-# -------------------------------------------------- 4. A / T / S kiyaslama
+# -------------------------------------------------- 4. A / T / S comparison
 def make_fist_family():
     rows = []
     for letter in ["A", "T", "S"]:
@@ -236,7 +237,7 @@ def make_fist_family():
             if len(picks) == 5:
                 break
         if not picks:
-            print("  fist_family atlandi: goruntu yok")
+            print("  fist_family skipped: no images")
             return
         tiles = [cv2.resize(cv2.imread(str(p)), (220, 220)) for p in picks]
         row = np.hstack(tiles)
@@ -249,7 +250,7 @@ def make_fist_family():
     print("  fist_family.jpg")
 
 
-# ------------------------------------------------- 5. karisan ciftler grafigi
+# ------------------------------------------------- 5. confusion pairs chart
 def make_confusion_pairs(pairs):
     labels = [f"{g} -> {p}" for (g, p), _, _ in pairs]
     rates = [n / tot for _, n, tot in pairs]
@@ -274,9 +275,9 @@ def make_confusion_pairs(pairs):
 
 
 def collect_metrics(model):
-    """test setinde harf bazli mAP50, valid setinde karisan ciftler."""
+    """Per-letter mAP50 on the test set, confusion pairs on the valid set."""
     m = model.val(data=str(PROJECT_ROOT / "data/data.yaml"), split="test",
-                  device=0, plots=False, verbose=False)
+                  device=DEVICE, plots=False, verbose=False)
     scores = {}
     for i, ci in enumerate(m.box.ap_class_index):
         scores[m.names[int(ci)]] = float(m.box.ap50[i])
@@ -289,7 +290,7 @@ def collect_metrics(model):
             continue
         gt = NAMES[int(lab.read_text().split()[0])]
         total[gt] += 1
-        r = model.predict(str(p), conf=0.25, device=0, verbose=False)[0]
+        r = model.predict(str(p), conf=0.25, device=DEVICE, verbose=False)[0]
         if r.boxes is None or len(r.boxes) == 0:
             continue
         i = int(r.boxes.conf.argmax())
@@ -311,13 +312,13 @@ def main():
     ASSETS.mkdir(exist_ok=True)
     weights = RUN_DIR / "weights" / "best.pt"
     if not weights.exists():
-        sys.exit(f"[HATA] {weights} yok. Once train.py calistir.")
+        sys.exit(f"[ERROR] {weights} not found. Run train.py first.")
     model = YOLO(str(weights))
 
-    print("[1/5] metrikler toplaniyor...")
+    print("[1/5] collecting metrics...")
     scores, pairs, counts = collect_metrics(model)
 
-    print("[2/5] gorseller uretiliyor:")
+    print("[2/5] generating figures:")
     make_hero(model)
     best_ep = make_training_curves()
     make_per_class(model, scores, counts)
@@ -329,7 +330,7 @@ def main():
                     "confusions": [{"pair": f"{g}->{p}", "wrong": n, "total": t}
                                    for (g, p), n, t in pairs]},
                    indent=2), encoding="utf-8")
-    print(f"\nBitti -> {ASSETS}")
+    print(f"\nDone -> {ASSETS}")
 
 
 if __name__ == "__main__":
